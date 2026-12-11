@@ -1,0 +1,4 @@
+-r requirements.txt
+pytest>=8
+numpy>=2.0
+jupyterlab>=4.0
