@@ -1,279 +1,115 @@
-import streamlit as st
-import pandas as pd
+"""E-commerce dashboard for the Olist Brazilian dataset. Run: streamlit run dashboard/dashboard.py"""
+from datetime import date
+
 import matplotlib.pyplot as plt
-from datetime import datetime
-import urllib.request
-import matplotlib.image as mpimg
+import streamlit as st
 
+import analysis as an
+from data import load_data
 
-# read datasets
-df_customers = pd.read_csv("https://raw.githubusercontent.com/nathsteve13/ecommerce-dataset-analysis/main/data/customers_dataset.csv")
-df_geolocation = pd.read_csv("https://raw.githubusercontent.com/nathsteve13/ecommerce-dataset-analysis/main/data/geolocation_dataset.csv")
-df_order_items = pd.read_csv("https://raw.githubusercontent.com/nathsteve13/ecommerce-dataset-analysis/main/data/order_items_dataset.csv")
-df_order_payments = pd.read_csv("https://raw.githubusercontent.com/nathsteve13/ecommerce-dataset-analysis/main/data/order_payments_dataset.csv")
-df_order_reviews = pd.read_csv("https://raw.githubusercontent.com/nathsteve13/ecommerce-dataset-analysis/main/data/order_reviews_dataset.csv")
-df_orders = pd.read_csv("https://raw.githubusercontent.com/nathsteve13/ecommerce-dataset-analysis/main/data/orders_dataset.csv", parse_dates=['order_approved_at'])
-df_product_category = pd.read_csv("https://raw.githubusercontent.com/nathsteve13/ecommerce-dataset-analysis/main/data/product_category_name_translation.csv")
-df_products = pd.read_csv("https://raw.githubusercontent.com/nathsteve13/ecommerce-dataset-analysis/main/data/products_dataset.csv")
-df_sellers = pd.read_csv("https://raw.githubusercontent.com/nathsteve13/ecommerce-dataset-analysis/main/data/sellers_dataset.csv")
+st.set_page_config(page_title="Brazil E-Commerce Dashboard", layout="wide")
+
+d = load_data()
+orders, items = d["orders"], d["order_items"]
+products, translation = d["products"], d["category_translation"]
 
 # sidebar
 with st.sidebar:
-    st.header("Filter Options")
-    start_date, end_date = st.date_input("Select Date Range", value=[datetime(2016, 9, 15), datetime(2016, 10, 15)])
+    st.header("Filter")
+    first = orders["order_purchase_timestamp"].min().date()
+    last = orders["order_purchase_timestamp"].max().date()
+    picked = st.date_input("Date range", value=(date(2017, 1, 1), date(2017, 12, 31)),
+                           min_value=first, max_value=last)
+    st.caption("Data: Olist Brazilian E-Commerce (2016-2018)")
 
-    st.caption("Dashboard created by Nathanael Steven S (2024)")
+if len(picked) != 2:
+    st.info("Pick an end date.")
+    st.stop()
+start, end = picked
 
-# metric statistic
-st.header("E-COMMERCE DASHBOARD")
-col1, col2, col3, col4 = st.columns(4)
+st.title("Brazil E-Commerce Dashboard")
+st.caption(f"{start:%d %b %Y} to {end:%d %b %Y}")
 
-# metric statistic - average delivery time (days)
-with col1:
-    df_orders_with_region = pd.merge(df_orders, df_customers[['customer_id', 'customer_state']], on='customer_id')
-    df_orders_with_region['order_delivered_customer_date'] = pd.to_datetime(df_orders_with_region['order_delivered_customer_date'], errors='coerce')
-    df_orders_with_region['order_purchase_timestamp'] = pd.to_datetime(df_orders_with_region['order_purchase_timestamp'], errors='coerce')
-    df_orders_with_region = df_orders_with_region.dropna(subset=['order_delivered_customer_date', 'order_purchase_timestamp'])
-    df_orders_with_region['delivery_time_days'] = (df_orders_with_region['order_delivered_customer_date'] - df_orders_with_region['order_purchase_timestamp']).dt.days
-    filtered_orders = df_orders_with_region[(df_orders_with_region['order_purchase_timestamp'] >= pd.to_datetime(start_date)) &
-                                            (df_orders_with_region['order_purchase_timestamp'] <= pd.to_datetime(end_date))]
-    if not filtered_orders.empty:
-        average_delivery_time = round(filtered_orders['delivery_time_days'].mean())
-        st.metric(label="Average delivery time", value=f"{average_delivery_time:,.2f} days")
-    else:
-        st.warning("No data available for the selected date range.")
+# key numbers
+revenue, items_sold = an.sales_summary(orders, items, start, end)
+delivery = an.average_delivery_days(orders, start, end)
+score = an.average_review_score(d["order_reviews"], start, end)
 
-# metric statistic - total revenue
-with col2: 
-    df_order_items_with_orders = pd.merge(df_order_items, df_orders[['order_id', 'order_purchase_timestamp']], on='order_id')
-    df_order_items_with_orders['order_purchase_timestamp'] = pd.to_datetime(df_order_items_with_orders['order_purchase_timestamp'], errors='coerce')
-    filtered_order_items = df_order_items_with_orders[(df_order_items_with_orders['order_purchase_timestamp'] >= pd.to_datetime(start_date)) &
-                                                    (df_order_items_with_orders['order_purchase_timestamp'] <= pd.to_datetime(end_date))]
-    total_revenue = filtered_order_items['price'].sum()
-    st.metric(label="Total Revenue", value=f"${total_revenue:,.2f}")
-
-# metric statistic - item sold
-with col3:
-    total_items_sold = filtered_order_items['order_item_id'].count()
-    st.metric(label="Total Items Sold", value=total_items_sold)
-
-# metric statistic - average review score
-with col4: 
-    df_order_reviews['review_creation_date'] = pd.to_datetime(df_order_reviews['review_creation_date'], errors='coerce')
-    filtered_reviews = df_order_reviews[(df_order_reviews['review_creation_date'] >= pd.to_datetime(start_date)) &
-                                        (df_order_reviews['review_creation_date'] <= pd.to_datetime(end_date))]
-    if not filtered_reviews.empty:
-        average_review_score = filtered_reviews['review_score'].mean()
-        st.metric(label="Average Review Score", value=f"{average_review_score:.2f}")
-    else:
-        st.warning("No reviews available for the selected date range.")
+c1, c2, c3, c4 = st.columns(4)
+c1.metric("Revenue", f"R$ {revenue:,.0f}")
+c2.metric("Items sold", f"{items_sold:,}")
+c3.metric("Avg delivery time", "-" if delivery is None else f"{delivery:.1f} days")
+c4.metric("Avg review score", "-" if score is None else f"{score:.2f} / 5")
 
 
-# graph visualization 1 - daily revenue
-df_non_cancelled = df_orders[df_orders['order_status'] != 'cancelled']
-df_merged = pd.merge(df_non_cancelled[['order_id', 'order_approved_at']], df_order_items[['order_id', 'price']], on='order_id')
-df_merged['order_approved_at'] = pd.to_datetime(df_merged['order_approved_at'], errors='coerce')
-df_merged['day_month_year'] = df_merged['order_approved_at'].dt.to_period('D')
-df_filtered = df_merged[(df_merged['order_approved_at'] >= pd.to_datetime(start_date)) &
-                        (df_merged['order_approved_at'] <= pd.to_datetime(end_date))]
-df_revenue_per_daily = df_filtered.groupby('day_month_year').agg({
-    'price': 'sum'
-}).reset_index().rename(columns={
-    'price': 'total_revenue'
-})
-df_revenue_per_daily['day_month_year'] = df_revenue_per_daily['day_month_year'].dt.to_timestamp()
-st.subheader("Daily Revenue")
-fig, ax = plt.subplots(figsize=(10, 6))
-ax.plot(df_revenue_per_daily['day_month_year'], df_revenue_per_daily['total_revenue'], marker='o', linestyle='-', color='b')
-ax.set_title('Daily Revenue Over Time')
-ax.set_xlabel('Date')
-ax.set_ylabel('Total Revenue ($)')
-plt.xticks(rotation=45)
-plt.tight_layout()
-st.pyplot(fig)
+def bar_chart(labels, values, xlabel, color):
+    fig, ax = plt.subplots(figsize=(8, max(3, len(labels) * 0.35)))
+    ax.barh(labels, values, color=color)
+    ax.invert_yaxis()
+    ax.set_xlabel(xlabel)
+    ax.grid(axis="x", alpha=0.3)
+    fig.tight_layout()
+    return fig
 
 
-
-# graph visualization 2 - payment method used
-df_orders['order_purchase_timestamp'] = pd.to_datetime(df_orders['order_purchase_timestamp'], errors='coerce')
-
-df_filtered_orders = df_orders[(df_orders['order_purchase_timestamp'] >= pd.to_datetime(start_date)) &
-                               (df_orders['order_purchase_timestamp'] <= pd.to_datetime(end_date))]
-
-df_filtered_payments = pd.merge(df_order_payments, df_filtered_orders[['order_id', 'order_purchase_timestamp']], on='order_id')
-
-df_payment_agg = df_filtered_payments.groupby(df_filtered_payments['payment_type']).agg({
-    'payment_value': 'sum',
-    'order_id': 'count'
-}).rename(columns={
-    'payment_value': 'total_transaction',
-    'order_id': 'total_used'
-}).reset_index()
-
-st.subheader(f"Payment Methods Used from {start_date} to {end_date}")
-
-if not df_payment_agg.empty:
-    fig, ax = plt.subplots(figsize=(10, 6))
-    ax.bar(df_payment_agg['payment_type'], df_payment_agg['total_transaction'], color='skyblue', label='Total Transaction')
-    ax.set_title('Total Transaction Value by Payment Type')
-    ax.set_xlabel('Payment Type')
-    ax.set_ylabel('Total Transaction Value ($)')
-    plt.xticks(rotation=45)
-    plt.tight_layout()
-    st.pyplot(fig)
+# daily revenue
+st.subheader("Daily revenue")
+daily = an.daily_revenue(orders, items, start, end)
+if daily.empty:
+    st.warning("No orders in this range.")
 else:
-    st.warning(f"No data available for payment methods from {start_date} to {end_date}.")
+    st.line_chart(daily, x="date", y="revenue")
 
+left, right = st.columns(2)
 
-# graph visualization 3 - highest and lowest product categories revenue
-df_orders['order_purchase_timestamp'] = pd.to_datetime(df_orders['order_purchase_timestamp'], errors='coerce')
-df_filtered_orders = df_orders[(df_orders['order_purchase_timestamp'] >= pd.to_datetime(start_date)) &
-                               (df_orders['order_purchase_timestamp'] <= pd.to_datetime(end_date))]
-
-df_filtered_order_items = pd.merge(df_order_items, df_filtered_orders[['order_id', 'order_purchase_timestamp']], on='order_id')
-df_product_agg = df_filtered_order_items.groupby('product_id').agg({
-    'order_item_id': 'count',          
-    'price': 'sum',                    
-}).rename(columns={
-    'order_item_id': 'total_items_sold',
-    'price': 'total_revenue',
-})
-
-df_final_product_agg = pd.merge(df_product_agg, df_products[['product_id', 'product_category_name']], on='product_id')
-df_final_product_agg = pd.merge(df_final_product_agg, df_product_category[['product_category_name']], on='product_category_name', how='left')
-
-df_category_agg = df_final_product_agg.groupby('product_category_name').agg({
-    'total_items_sold': 'sum',
-    'total_revenue': 'sum'
-}).reset_index()
-
-df_category_agg_sorted = df_category_agg.sort_values(by='total_revenue', ascending=False)
-top_5_categories = df_category_agg_sorted.head(5)
-bottom_5_categories = df_category_agg_sorted.tail(5)
-
-st.subheader("Top 5 VS Buttom 5 Product Categories by Revenue")
-
-tab1, tab2 = st.tabs(["Top 5", "Bottom 5"])
-with tab1:
-    st.subheader(f"Top 5 Product Categories by Revenue (from {start_date} to {end_date})")
-    fig, ax = plt.subplots(figsize=(10, 6))
-    ax.barh(top_5_categories['product_category_name'], top_5_categories['total_revenue'], color='green')
-    ax.set_title('Top 5 Product Categories by Revenue')
-    ax.set_xlabel('Total Revenue ($)')
-    ax.set_ylabel('Product Category')
-    plt.tight_layout()
-    st.pyplot(fig)
-
-with tab2:
-    st.subheader(f"Bottom 5 Product Categories by Revenue (from {start_date} to {end_date})")
-    fig, ax = plt.subplots(figsize=(10, 6))
-    ax.barh(bottom_5_categories['product_category_name'], bottom_5_categories['total_revenue'], color='red')
-    ax.set_title('Bottom 5 Product Categories by Revenue')
-    ax.set_xlabel('Total Revenue ($)')
-    ax.set_ylabel('Product Category')
-    plt.tight_layout()
-    st.pyplot(fig)
-
-
-
-# graph visualization 4 - total item sold for each state
-df_orders['order_purchase_timestamp'] = pd.to_datetime(df_orders['order_purchase_timestamp'], errors='coerce')
-df_filtered_orders = df_orders[(df_orders['order_purchase_timestamp'] >= pd.to_datetime(start_date)) &
-                               (df_orders['order_purchase_timestamp'] <= pd.to_datetime(end_date))]
-
-df_merged_items_products = pd.merge(df_order_items, df_products[['product_id', 'product_category_name']], on='product_id')
-df_merged_items_orders = pd.merge(df_merged_items_products, df_filtered_orders[['order_id', 'customer_id', 'order_purchase_timestamp']], on='order_id')
-df_final = pd.merge(df_merged_items_orders, df_customers[['customer_id', 'customer_state']], on='customer_id')
-
-df_top_selling = df_final.groupby(['customer_state', 'product_category_name']).agg({
-    'order_item_id': 'count'  
-}).reset_index().rename(columns={
-    'order_item_id': 'total_items_sold'
-})
-
-df_top_category_per_state = df_top_selling.loc[df_top_selling.groupby('customer_state')['total_items_sold'].idxmax()]
-
-tab3, tab4 = st.tabs(["Items Sold by State", "Top Selling Product by State"])
-
-with tab3:
-    st.subheader("Total Items Sold by State")
-
-    if not df_top_category_per_state.empty:
-        fig, ax = plt.subplots(figsize=(12, 6))
-        
-        ax.bar(df_top_category_per_state['customer_state'], df_top_category_per_state['total_items_sold'], color='purple')
-        
-        ax.set_title(f'Total Items Sold by State (Top Category) from {start_date} to {end_date}')
-        ax.set_xlabel('State')
-        ax.set_ylabel('Total Items Sold')
-        
-        plt.xticks(rotation=45)  
-        plt.tight_layout()
-        st.pyplot(fig)
+# payment methods
+with left:
+    st.subheader("Payment methods")
+    pay = an.payment_summary(orders, d["order_payments"], start, end)
+    if pay.empty:
+        st.warning("No payments in this range.")
     else:
-        st.warning(f"No data available for the selected date range from {start_date} to {end_date}.")
+        st.pyplot(bar_chart(pay["payment_type"], pay["total_value"], "Total value (R$)", "#4c78a8"))
+        st.dataframe(pay, hide_index=True)
 
-with tab4: 
-    st.subheader(f"Top Selling Product Categories by State (from {start_date} to {end_date})")
-    st.write(df_top_category_per_state)
+# categories by revenue
+with right:
+    st.subheader("Categories by revenue")
+    cats = an.category_revenue(orders, items, products, translation, start, end)
+    top_tab, bottom_tab = st.tabs(["Top 5", "Bottom 5"])
+    with top_tab:
+        top = cats.head(5)
+        st.pyplot(bar_chart(top["category"], top["revenue"], "Revenue (R$)", "#54a24b"))
+    with bottom_tab:
+        bottom = cats.tail(5).iloc[::-1]
+        st.pyplot(bar_chart(bottom["category"], bottom["revenue"], "Revenue (R$)", "#e45756"))
 
+# best category per state
+st.subheader("Best-selling category in each state")
+by_state = an.top_category_per_state(orders, items, products, translation, d["customers"], start, end)
+chart_tab, table_tab = st.tabs(["Chart", "Table"])
+with chart_tab:
+    if not by_state.empty:
+        st.pyplot(bar_chart(by_state["customer_state"] + " - " + by_state["category"],
+                            by_state["items_sold"], "Items sold", "#9467bd"))
+with table_tab:
+    st.dataframe(by_state, hide_index=True)
 
-
-# graph visualization 5 - average rating
-df_order_reviews['review_creation_date'] = pd.to_datetime(df_order_reviews['review_creation_date'], errors='coerce')
-
-df_filtered_reviews = df_order_reviews[(df_order_reviews['review_creation_date'] >= pd.to_datetime(start_date)) &
-                                       (df_order_reviews['review_creation_date'] <= pd.to_datetime(end_date))]
-
-df_merged = pd.merge(df_order_items, df_filtered_reviews[['order_id', 'review_score']], on='order_id')
-
-average_review_score_per_product = df_merged.groupby('product_id')['review_score'].mean().reset_index()
-average_review_score_per_product.columns = ['product_id', 'average_review_score']
-
-df_final = pd.merge(average_review_score_per_product, df_products[['product_id', 'product_category_name']], on='product_id')
-
-df_final['product_category_name'] = df_final['product_category_name'].fillna('Unknown')
-
-df_final[['product_category_name', 'average_review_score']]
-
-st.subheader(f"Average Review Score per Product Category (from {start_date} to {end_date})")
-
-if not df_final.empty:
-    fig, ax = plt.subplots(figsize=(10, 6))
-    ax.barh(df_final['product_category_name'], df_final['average_review_score'], color='orange')
-    ax.set_title('Average Review Score per Product Category')
-    ax.set_xlabel('Average Review Score')
-    ax.set_ylabel('Product Category')
-    plt.tight_layout()
-    st.pyplot(fig)
+# review scores
+st.subheader("Lowest rated categories")
+reviews = an.review_score_by_category(d["order_reviews"], items, products, translation, start, end)
+if reviews.empty:
+    st.warning("No reviews in this range.")
 else:
-    st.warning(f"No reviews available for the selected date range from {start_date} to {end_date}.")
+    low = reviews.head(10)
+    st.pyplot(bar_chart(low["category"], low["avg_score"], "Average review score", "#f58518"))
 
-
-# graph visualization 6 - geospasial
-f_filtered_orders = df_orders[(df_orders['order_purchase_timestamp'] >= pd.to_datetime(start_date)) &
-                               (df_orders['order_purchase_timestamp'] <= pd.to_datetime(end_date))]
-
-df_orders_customers = pd.merge(df_filtered_orders[['order_id', 'customer_id']], df_customers, on='customer_id')
-
-df_orders_geo = pd.merge(df_orders_customers, df_geolocation[['geolocation_zip_code_prefix', 'geolocation_lat', 'geolocation_lng']], 
-                         left_on='customer_zip_code_prefix', right_on='geolocation_zip_code_prefix')
-
-if df_orders_geo.empty:
-    st.warning("No data available for the selected date range.")
+# customer map
+st.subheader("Where customers are")
+points = an.customer_locations(orders, d["customers"], d["geolocation"], start, end)
+if points.empty:
+    st.warning("No orders in this range.")
 else:
-    st.subheader(f"Customer data geolocation (from {start_date} to {end_date})")
+    st.map(points, size=2000)
 
-    st.write("Data Geolocation:", df_orders_geo.head())
-
-    url = 'https://i.pinimg.com/originals/3a/0c/e1/3a0ce18b3c842748c255bc0aa445ad41.jpg'
-    brazil_map = mpimg.imread(urllib.request.urlopen(url), 'jpg')
-
-    fig, ax = plt.subplots(figsize=(10, 10))
-    ax.scatter(df_orders_geo['geolocation_lng'], df_orders_geo['geolocation_lat'], alpha=0.6, s=20, c='maroon')
-    ax.axis('off')
-    ax.imshow(brazil_map, extent=[-73.98283055, -33.8, -33.75116944, 5.4])
-    st.pyplot(fig)
-
-
-st.caption("Dashboard created by Nathanael Steven S (2024)")
+st.caption("Built by Nathanael Steven Soetrisno")
